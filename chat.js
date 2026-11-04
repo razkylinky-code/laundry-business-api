@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 
 const dns = require("dns");
@@ -13,16 +14,24 @@ const Conversation = require("./conversation.js");
 const { protect, optionalProtect } = require("./auth.js");
 const userRoutes = require("./Users.js");
 
-
 const app = express();
 
+// Middleware
 app.use(express.json());
+
+// Render health check route
+// Keep this before other routes and authentication middleware.
+app.get("/health", (req, res) => {
+    res.status(200).json({
+        status: "OK",
+        message: "Chat API is running"
+    });
+});
+
+// User routes
 app.use(userRoutes);
 
-
-
-
-
+// Multer configuration for image uploads
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 5 * 1024 * 1024 },
@@ -40,12 +49,15 @@ const client = new OpenAI({
     apiKey: process.env.AI_API_KEY,
     baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/"
 });
+
+// Cloudinary configuration
 cloudinary.config({
     cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
     api_key: process.env.CLOUDINARY_API_KEY,
     api_secret: process.env.CLOUDINARY_API_SECRET
 });
 
+// Upload image to Cloudinary
 function uploadToCloudinary(buffer) {
     return new Promise((resolve, reject) => {
         const stream = cloudinary.uploader.upload_stream(
@@ -54,9 +66,13 @@ function uploadToCloudinary(buffer) {
                 if (error) {
                     return reject(error);
                 }
+
                 if (!result) {
-                    return reject(new Error("Cloudinary returned no upload result"));
+                    return reject(
+                        new Error("Cloudinary returned no upload result")
+                    );
                 }
+
                 resolve(result);
             }
         );
@@ -64,10 +80,13 @@ function uploadToCloudinary(buffer) {
         stream.end(buffer);
     });
 }
+
 // Connect to MongoDB
 mongoose.connect(process.env.MONGODB_URI)
     .then(() => console.log("Connected to store room"))
-    .catch((error) => console.log("Database error:", error.message));
+    .catch((error) => {
+        console.error("Database error:", error.message);
+    });
 
 // Chat route
 app.post("/chat", optionalProtect, async (req, res) => {
@@ -199,9 +218,12 @@ app.get("/conversations/:id", protect, async (req, res) => {
     }
 });
 
+// Upload image route
 app.post("/upload", protect, upload.single("image"), async (req, res) => {
     if (!req.file) {
-        return res.status(400).json({ message: "No file uploaded" });
+        return res.status(400).json({
+            message: "No file uploaded"
+        });
     }
 
     try {
@@ -220,28 +242,10 @@ app.post("/upload", protect, upload.single("image"), async (req, res) => {
             message: "Could not upload the image right now. Please try again later."
         });
     }
-});app.post("/upload", protect, upload.single("image"), async (req, res) => {
-    if (!req.file) {
-        return res.status(400).json({ message: "No file uploaded" });
-    }
+});
 
-    try {
-        const result = await uploadToCloudinary(req.file.buffer);
-
-        return res.status(201).json({
-            url: result.secure_url,
-            publicId: result.public_id,
-            uploadedBy: req.user.id
-        });
-
-    } catch (error) {
-        console.error("Cloudinary upload error:", error.message);
-
-        return res.status(503).json({
-            message: "Could not upload the image right now. Please try again later."
-        });
-    }
-});app.use((err, req, res, next) => {
+// Handle upload and other errors
+app.use((err, req, res, next) => {
     if (res.headersSent) {
         return next(err);
     }
@@ -258,7 +262,6 @@ app.post("/upload", protect, upload.single("image"), async (req, res) => {
         });
     }
 
-    // Your fileFilter rejects non-image files with this error.
     if (err.message === "Only image files are allowed") {
         return res.status(400).json({
             message: err.message
@@ -281,6 +284,7 @@ app.use((req, res) => {
 
 // Start server
 const PORT = process.env.PORT || 7000;
+
 app.listen(PORT, "0.0.0.0", () => {
     console.log(`Chat API running on port ${PORT}`);
 });

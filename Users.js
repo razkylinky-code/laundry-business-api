@@ -22,17 +22,15 @@ const emailTransporter = nodemailer.createTransport({
         pass: process.env.EMAIL_APP_PASSWORD
     }
 });
-
-// Verify Gmail connection
+// Verify email connection
 emailTransporter.verify((error) => {
     if (error) {
-        console.error("Email connection failed:");
-        console.error(error.message);
+        console.error("Email connection failed:", error.message);
     } else {
         console.log("Email server is ready to send messages!");
     }
 });
-
+   
 // ==========================================
 // 2. ESCAPE HTML CONTENT
 // ==========================================
@@ -267,4 +265,4 @@ router.get("/me", protect, async (req, res) => {
 // 8. HANDLE UNKNOWN ROUTES
 // ==========================================
 
-module .exports = router;   
+module.exports = router;
