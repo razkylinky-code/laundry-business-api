@@ -281,6 +281,6 @@ app.use((req, res) => {
 
 // Start server
 const PORT = process.env.PORT || 7000;
-app.listen(PORT, () => {
-    console.log(`Chat API running on http://localhost:${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Chat API running on port ${PORT}`);
 });
