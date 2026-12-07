@@ -1,15 +1,15 @@
 {
-  "name": "my-first-server",
+  "name": "laundry-business-api",
   "version": "1.0.0",
   "engines": {
-  "node": "24.x"
-},
+    "node": "24.x"
+  },
   "description": "",
-  "main": "index.js",
+  "main": "app.js",
   "scripts": {
-  "test": "echo \"Error: no test specified\" && exit 1",
-  "dev": "nodemon chat.js",
-    "start": "node chat.js"
+    "test": "node --test app.test.js",
+    "dev": "nodemon app.js",
+    "start": "node app.js"
 },
   "keywords": [],
   "author": "",

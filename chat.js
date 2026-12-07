@@ -1,48 +1,11 @@
 
-require("dotenv").config();
-
-const dns = require("dns");
-dns.setServers(["8.8.8.8", "1.1.1.1"]);
-
 const express = require("express");
-const mongoose = require("mongoose");
 const OpenAI = require("openai");
-const multer = require("multer");
-const cloudinary = require("cloudinary").v2;
 
 const Conversation = require("./conversation.js");
-const { protect, optionalProtect } = require("./auth.js");
-const userRoutes = require("./Users.js");
+const { protect } = require("./auth.js");
 
-const app = express();
-
-// Middleware
-app.use(express.json());
-
-// Render health check route
-// Keep this before other routes and authentication middleware.
-app.get("/health", (req, res) => {
-    res.status(200).json({
-        status: "OK",
-        message: "Chat API is running"
-    });
-});
-
-// User routes
-app.use(userRoutes);
-
-// Multer configuration for image uploads
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 5 * 1024 * 1024 },
-    fileFilter: (req, file, cb) => {
-        if (file.mimetype.startsWith("image/")) {
-            cb(null, true);
-        } else {
-            cb(new Error("Only image files are allowed"), false);
-        }
-    }
-});
+const router = express.Router();
 
 // Gemini AI configuration
 const client = new OpenAI({
@@ -50,241 +13,161 @@ const client = new OpenAI({
     baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/"
 });
 
-// Cloudinary configuration
-cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET
-});
+// Laundry assistant instructions
+const systemMessage = {
+    role: "system",
+    content: `
+        You are a helpful AI assistant for a laundry business.
 
-// Upload image to Cloudinary
-function uploadToCloudinary(buffer) {
-    return new Promise((resolve, reject) => {
-        const stream = cloudinary.uploader.upload_stream(
-            { folder: "chat-api" },
-            (error, result) => {
-                if (error) {
-                    return reject(error);
-                }
+        Help customers with:
+        - Laundry services
+        - Washing and ironing
+        - Dry cleaning
+        - Clothes weight and pricing questions
+        - Order status explanations
+        - Laundry care tips
 
-                if (!result) {
-                    return reject(
-                        new Error("Cloudinary returned no upload result")
-                    );
-                }
+        Be polite, professional and helpful.
+        Do not invent prices or claim an order has been processed.
+        Direct customers to contact the laundry business
+        for confirmed prices and order updates.
+    `
+};
 
-                resolve(result);
-            }
-        );
+// ==========================================
+// 1. SEND MESSAGE TO LAUNDRY AI
+// POST /api/chat
+// ==========================================
 
-        stream.end(buffer);
-    });
-}
-
-// Connect to MongoDB
-mongoose.connect(process.env.MONGODB_URI)
-    .then(() => console.log("Connected to store room"))
-    .catch((error) => {
-        console.error("Database error:", error.message);
-    });
-
-// Chat route
-app.post("/chat", optionalProtect, async (req, res) => {
+router.post("/", protect, async (req, res) => {
     try {
-        const { message, conversationId, history } = req.body;
+        const { message } = req.body;
 
-        if (!message || typeof message !== "string" || !message.trim()) {
+        if (
+            !message ||
+            typeof message !== "string" ||
+            !message.trim()
+        ) {
             return res.status(400).json({
-                message: "Please provide a valid message"
+                message: "Please provide a valid message."
             });
         }
 
-        let conversation;
-        let messages = [];
+        let conversation = await Conversation.findOne({
+            user: req.user.id
+        });
 
-        if (conversationId) {
-            conversation = await Conversation.findById(conversationId);
-
-            if (!conversation) {
-                return res.status(404).json({
-                    message: "Conversation not found"
-                });
-            }
-
-            if (
-                conversation.user &&
-                (!req.user ||
-                conversation.user.toString() !== req.user.id)
-            ) {
-                return res.status(403).json({
-                    message: "You do not own this conversation"
-                });
-            }
-
-            messages = conversation.messages.map((item) => ({
-                role: item.role,
-                content: item.content
-            }));
-
-        } else if (Array.isArray(history)) {
-            messages = history
-                .filter((item) =>
-                    ["user", "assistant"].includes(item.role) &&
-                    typeof item.content === "string"
-                )
-                .map((item) => ({
-                    role: item.role,
-                    content: item.content
-                }));
+        if (!conversation) {
+            conversation = await Conversation.create({
+                user: req.user.id,
+                messages: []
+            });
         }
 
-        messages.push({
-            role: "user",
-            content: message.trim()
-        });
+        const previousMessages = conversation.messages.map((item) => ({
+            role: item.role,
+            content: item.content
+        }));
 
-        const completion = await client.chat.completions.create({
-            model: "gemini-3.8-flash",
-            messages: messages
-        });
+        const messages = [
+            systemMessage,
+            ...previousMessages,
+            {
+                role: "user",
+                content: message.trim()
+            }
+        ];
+
+        
+const completion = await client.chat.completions.create(
+    {
+        model: "gemini-3.5-flash-lite",
+        messages
+    },
+    {
+        timeout: 60000
+    }
+);
 
         const reply = completion.choices[0].message.content;
 
-        if (req.user) {
-            if (!conversation) {
-                conversation = await Conversation.create({
-                    user: req.user.id,
-                    messages: []
-                });
-            }
+        if (!reply) {
+            throw new Error("AI returned an empty response");
+        }
 
-            conversation.messages.push({
+        conversation.messages.push(
+            {
                 role: "user",
                 content: message.trim()
-            });
-
-            conversation.messages.push({
+            },
+            {
                 role: "assistant",
                 content: reply
-            });
+            }
+        );
 
-            await conversation.save();
-        }
+        await conversation.save();
 
         return res.status(200).json({
-            message: "Reply generated successfully",
-            conversationId: conversation ? conversation._id : null,
-            reply: reply
+            message: "Reply generated successfully.",
+            reply
         });
 
     } catch (error) {
-        console.error("Chat error:", error.message);
-
-        return res.status(500).json({
-            message: "Unable to process your message"
-        });
-    }
-});
-
-// Get conversation by ID
-app.get("/conversations/:id", protect, async (req, res) => {
-    try {
-        const conversation = await Conversation.findById(req.params.id);
-
-        if (!conversation) {
-            return res.status(404).json({
-                message: "Conversation not found"
-            });
-        }
-
-        if (conversation.user.toString() !== req.user.id) {
-            return res.status(403).json({
-                message: "You do not own this conversation"
-            });
-        }
-
-        return res.status(200).json(conversation);
-
-    } catch (error) {
-        if (error.name === "CastError") {
-            return res.status(400).json({
-                message: "This is not a valid ID"
-            });
-        }
-
-        return res.status(500).json({
-            message: error.message
-        });
-    }
-});
-
-// Upload image route
-app.post("/upload", protect, upload.single("image"), async (req, res) => {
-    if (!req.file) {
-        return res.status(400).json({
-            message: "No file uploaded"
-        });
-    }
-
-    try {
-        const result = await uploadToCloudinary(req.file.buffer);
-
-        return res.status(201).json({
-            url: result.secure_url,
-            publicId: result.public_id,
-            uploadedBy: req.user.id
-        });
-
-    } catch (error) {
-        console.error("Cloudinary upload error:", error.message);
+        console.error("Laundry AI error:", error);
 
         return res.status(503).json({
-            message: "Could not upload the image right now. Please try again later."
+            message: "The laundry assistant is temporarily unavailable. Please try again later."
         });
     }
 });
 
-// Handle upload and other errors
-app.use((err, req, res, next) => {
-    if (res.headersSent) {
-        return next(err);
-    }
+// ==========================================
+// 2. GET CHAT HISTORY
+// GET /api/chat/history
+// ==========================================
 
-    if (err instanceof multer.MulterError) {
-        const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+router.get("/history", protect, async (req, res) => {
+    try {
+        const conversation = await Conversation.findOne({
+            user: req.user.id
+        });
 
-        return res.status(status).json({
-            message:
-                err.code === "LIMIT_FILE_SIZE"
-                    ? "Image must be 5 MB or smaller"
-                    : err.message,
-            code: err.code
+        return res.status(200).json({
+            history: conversation ? conversation.messages : []
+        });
+
+    } catch (error) {
+        console.error("Get chat history error:", error.message);
+
+        return res.status(500).json({
+            message: "Unable to retrieve chat history."
         });
     }
+});
 
-    if (err.message === "Only image files are allowed") {
-        return res.status(400).json({
-            message: err.message
+// ==========================================
+// 3. DELETE CHAT HISTORY
+// DELETE /api/chat/history
+// ==========================================
+
+router.delete("/history", protect, async (req, res) => {
+    try {
+        await Conversation.findOneAndDelete({
+            user: req.user.id
+        });
+
+        return res.status(200).json({
+            message: "Chat history cleared successfully."
+        });
+
+    } catch (error) {
+        console.error("Delete chat history error:", error.message);
+
+        return res.status(500).json({
+            message: "Unable to clear chat history."
         });
     }
-
-    console.error("Upload error:", err);
-
-    return res.status(500).json({
-        message: "Unable to process the upload"
-    });
 });
 
-// Handle unknown routes
-app.use((req, res) => {
-    res.status(404).json({
-        message: "Route not found"
-    });
-});
-
-// Start server
-const PORT = process.env.PORT || 7000;
-
-app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Chat API running on port ${PORT}`);
-});
+module.exports = router;
